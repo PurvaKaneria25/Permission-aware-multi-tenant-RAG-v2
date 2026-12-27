@@ -82,7 +82,7 @@ If these variables are unset, RLS helper functions return `NULL` or an empty arr
 
 ## Environment Variables
 
-Copy [.env.example](.env.example) to `.env` and fill in strong values. **Never commit `.env`.**
+Copy [.env.example](.env.example) to `.env` and fill in strong values.
 
 | Variable | Description |
 | :--- | :--- |
