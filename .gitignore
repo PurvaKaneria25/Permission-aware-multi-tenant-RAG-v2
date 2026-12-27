@@ -1,0 +1,27 @@
+# Environment secrets (keep .env.example committed)
+.env
+.env.*
+!.env.example
+
+# Docker / local data
+*.log
+pgdata/
+redisdata/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Future backend / service artifacts (Java / Python / Node)
+target/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+dist/
+build/
