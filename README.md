@@ -22,7 +22,7 @@ PostgreSQL (`pgvector`) + Redis infrastructure and fail-closed Row-Level Securit
 │   └── init/
 │       ├── 01_schema.sql   # Core relational + pgvector tables and indexes
 │       └── 02_rls.sql      # Least-privilege rag_app role and fail-closed RLS policies
-├── docker-compose.yml      # pgvector/pgvector:pg16 + redis:7-alpine
+├── docker-compose.yml      # pgvector/pgvector:pg16 (host 5433) + redis/redis-stack-server:7.2.0-v11 (host 6379)
 ├── .env.example            # Required environment variables template
 ├── .gitignore              # Excludes .env, secrets, and local/build artifacts
 └── README.md
