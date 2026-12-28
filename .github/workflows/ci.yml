@@ -38,7 +38,7 @@ jobs:
       - name: Check service directories
         id: check
         run: |
-          if [ -f "backend-spring/pom.xml" ]; then
+          if [ -f "backend/pom.xml" ]; then
             echo "has_spring=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_spring=false" >> "$GITHUB_OUTPUT"
@@ -166,18 +166,18 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: backend-spring
+        working-directory: backend
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java 21
+      - name: Set up Java 25
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
           cache: maven
-          cache-dependency-path: backend-spring/pom.xml
+          cache-dependency-path: backend/pom.xml
 
       - name: Run Maven verify
         run: |
