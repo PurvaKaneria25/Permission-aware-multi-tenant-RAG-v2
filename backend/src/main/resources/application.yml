@@ -1,0 +1,27 @@
+server:
+  port: 8080
+
+spring:
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:5433/${POSTGRES_DB:rag_v2}
+    username: ${RAG_APP_DB_USER:rag_app_login}
+    password: ${RAG_APP_DB_PASSWORD:change_me_rag_app_pw}
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6379
+      password: ${REDIS_PASSWORD}
+
+app:
+  jwt:
+    issuer: rag-v2-gateway
+    access-ttl-seconds: 900          # 15 min
+    refresh-ttl-seconds: 604800      # 7 days
+    private-key-path: classpath:keys/private.pem
+    public-key-path: classpath:keys/public.pem
+  auth:
+    max-failed-attempts: 5
+    lockout-window-seconds: 900
+  internal:
+    hmac-secret: ${INTERNAL_HMAC_SECRET}
+    ai-service-url: http://127.0.0.1:8000
