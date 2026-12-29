@@ -213,6 +213,9 @@ jobs:
           elif [ -f "pyproject.toml" ]; then
             pip install .
           fi
+          if [ -d "tests" ]; then
+            pip install pytest pytest-cov httpx
+          fi
 
       - name: Run tests
         run: |
