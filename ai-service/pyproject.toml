@@ -1,0 +1,13 @@
+[project]
+name = "rag-v2-ai-service"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.mutmut]
+paths_to_mutate = ["app/security/"]
+tests_dir = ["tests/"]
+runner = "python -m pytest -q"
