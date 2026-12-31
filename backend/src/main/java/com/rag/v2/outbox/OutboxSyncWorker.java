@@ -1,15 +1,5 @@
 package com.rag.v2.outbox;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.stereotype.Component;
-import org.springframework.transaction.support.TransactionTemplate;
-
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -21,6 +11,17 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 @Component
 public class OutboxSyncWorker {
@@ -39,6 +40,10 @@ public class OutboxSyncWorker {
     private final int batchSize;
     private final int maxAttempts;
 
+    private final int revokeMaxAttempts;
+    private final long baseBackoffSeconds;
+    private final long maxBackoffSeconds;
+
     public OutboxSyncWorker(
             JdbcTemplate jdbc,
             TransactionTemplate tx,
@@ -46,7 +51,10 @@ public class OutboxSyncWorker {
             @Value("${app.elasticsearch.url:http://127.0.0.1:9200}") String esUrl,
             @Value("${app.elasticsearch.index:rag_v2_chunks}") String esIndex,
             @Value("${app.outbox.batch-size:20}") int batchSize,
-            @Value("${app.outbox.max-attempts:5}") int maxAttempts
+            @Value("${app.outbox.max-attempts:5}") int maxAttempts,
+            @Value("${app.outbox.revoke-max-attempts:20}") int revokeMaxAttempts,
+            @Value("${app.outbox.base-backoff-seconds:5}") long baseBackoffSeconds,
+            @Value("${app.outbox.max-backoff-seconds:300}") long maxBackoffSeconds
     ) {
         this.jdbc = jdbc;
         this.tx = tx;
@@ -55,6 +63,9 @@ public class OutboxSyncWorker {
         this.esIndex = esIndex;
         this.batchSize = batchSize;
         this.maxAttempts = maxAttempts;
+        this.revokeMaxAttempts = revokeMaxAttempts;
+        this.baseBackoffSeconds = baseBackoffSeconds;
+        this.maxBackoffSeconds = maxBackoffSeconds;
     }
 
     @Scheduled(fixedDelayString = "${app.outbox.poll-interval-ms:3000}")
@@ -80,6 +91,7 @@ public class OutboxSyncWorker {
                     SELECT id, tenant_id, entity_type, entity_id, operation, payload::text AS payload, attempts
                     FROM index_outbox
                     WHERE status = 'PENDING'
+                      AND (next_retry_at IS NULL OR next_retry_at <= NOW())
                     ORDER BY id ASC
                     LIMIT ?
                     FOR UPDATE SKIP LOCKED
@@ -307,11 +319,15 @@ public class OutboxSyncWorker {
         }
     }
 
-    private void markDone(UUID tenantId, long id) {
+        private void markDone(UUID tenantId, long id) {
         tx.executeWithoutResult(status -> {
             setTenantSession(tenantId);
             jdbc.update(
-                    "UPDATE index_outbox SET status = 'DONE', processed_at = NOW(), last_error = NULL WHERE id = ?",
+                    """
+                    UPDATE index_outbox
+                    SET status = 'DONE', processed_at = NOW(), next_retry_at = NULL, last_error = NULL
+                    WHERE id = ?
+                    """,
                     id
             );
         });
@@ -319,16 +335,47 @@ public class OutboxSyncWorker {
 
     private void markRetryOrFailed(UUID tenantId, OutboxRow row, String error) {
         int nextAttempts = row.attempts() + 1;
-        String nextStatus = nextAttempts >= maxAttempts ? "FAILED" : "PENDING";
+        // Never silently drop REVOKE/DELETE quickly during transient ES restarts
+        boolean isSecurityCritical = "REVOKE".equals(row.operation()) || "DELETE".equals(row.operation());
+        int limit = isSecurityCritical ? Math.max(maxAttempts, revokeMaxAttempts) : maxAttempts;
+        String nextStatus = nextAttempts >= limit ? "FAILED" : "PENDING";
+
+        // Exponential backoff: 5s, 10s, 20s, 40s, ... capped at maxBackoffSeconds
+        long delaySeconds = Math.min(
+                maxBackoffSeconds,
+                baseBackoffSeconds * (1L << Math.min(nextAttempts - 1, 10))
+        );
         String truncated = error == null ? "unknown error" : error.substring(0, Math.min(error.length(), 1000));
+
         tx.executeWithoutResult(status -> {
             setTenantSession(tenantId);
-            jdbc.update(
-                    "UPDATE index_outbox SET status = ?, attempts = ?, last_error = ? WHERE id = ?",
-                    nextStatus, nextAttempts, truncated, row.id()
-            );
+            if ("FAILED".equals(nextStatus)) {
+                jdbc.update(
+                        """
+                        UPDATE index_outbox
+                        SET status = 'FAILED', attempts = ?, next_retry_at = NULL, last_error = ?
+                        WHERE id = ?
+                        """,
+                        nextAttempts, truncated, row.id()
+                );
+            } else {
+                jdbc.update(
+                        """
+                        UPDATE index_outbox
+                        SET status = 'PENDING',
+                            attempts = ?,
+                            next_retry_at = NOW() + make_interval(secs => ?),
+                            last_error = ?
+                        WHERE id = ?
+                        """,
+                        nextAttempts, (double) delaySeconds, truncated, row.id()
+                );
+            }
         });
-        log.warn("Outbox row {} -> {} (attempt {}/{}): {}", row.id(), nextStatus, nextAttempts, maxAttempts, truncated);
+
+        log.warn("Outbox row {} ({}) -> {} (attempt {}/{}, next retry in {}s): {}",
+                row.id(), row.operation(), nextStatus, nextAttempts, limit,
+                "FAILED".equals(nextStatus) ? 0 : delaySeconds, truncated);
     }
 
     private String extractJsonField(String json, String field) {
