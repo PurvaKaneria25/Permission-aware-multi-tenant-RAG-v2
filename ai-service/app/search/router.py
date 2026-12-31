@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.ingestion.chunker import embed_text_deterministic
+from app.ingestion.chunker import embed_text
 from app.search.es_client import ensure_index, search_chunks
 
 router = APIRouter(prefix="/internal", tags=["search"])
@@ -33,7 +33,7 @@ def search(body: SearchRequest, request: Request):
         raise HTTPException(status_code=401, detail="Missing verified tenant context")
 
     ensure_index()
-    query_vector = embed_text_deterministic(body.query)
+    query_vector = embed_text(body.query)
     raw_hits = search_chunks(
         tenant_id=ctx.tenant_id,
         role=ctx.role,
