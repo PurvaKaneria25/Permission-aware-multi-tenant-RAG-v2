@@ -1,23 +1,32 @@
 package com.rag.v2.query;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.rag.v2.rls.RlsTransactionTemplate;
-import com.rag.v2.security.HmacRequestSigner;
-import com.rag.v2.security.TenantContext;
+import java.sql.Array;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.sql.Array;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rag.v2.rls.RlsTransactionTemplate;
+import com.rag.v2.security.HmacRequestSigner;
+import com.rag.v2.security.TenantContext;
 
 @Service
 public class QueryService {
+
+    private static final int ANSWER_PREVIEW_MAX_LEN = 500;
+    private static final String NO_AUTHORIZED_INFO_ANSWER =
+            "I do not have enough authorized information to answer this question.";
 
     private final RlsTransactionTemplate rls;
     private final HmacRequestSigner hmacSigner;
@@ -46,64 +55,132 @@ public class QueryService {
             scoreByChunk.put(chunkId, hit.score());
         }
 
-        UUID queryId = UUID.randomUUID();
-
         List<QueryDtos.AuthorizedChunk> authorized = rls.execute(ctx, jdbc -> {
-            List<QueryDtos.AuthorizedChunk> verified = new ArrayList<>();
-            if (!candidateIds.isEmpty()) {
-                verified = jdbc.query(con -> {
-                    var ps = con.prepareStatement("""
-                            SELECT id, document_id, chunk_index, content
-                            FROM chunks
-                            WHERE id = ANY(?)
-                              AND is_revoked = FALSE
-                            """);
-                    Array idArr = con.createArrayOf("uuid", candidateIds.toArray(UUID[]::new));
-                    ps.setArray(1, idArr);
-                    return ps;
-                }, (rs, i) -> {
-                    UUID cid = rs.getObject("id", UUID.class);
-                    return new QueryDtos.AuthorizedChunk(
-                            cid,
-                            rs.getObject("document_id", UUID.class),
-                            rs.getInt("chunk_index"),
-                            rs.getString("content"),
-                            scoreByChunk.getOrDefault(cid, 0.0)
-                    );
-                });
+            if (candidateIds.isEmpty()) {
+                return List.of();
             }
+            return jdbc.query(con -> {
+                var ps = con.prepareStatement("""
+                        SELECT id, document_id, chunk_index, content
+                        FROM chunks
+                        WHERE id = ANY(?)
+                          AND is_revoked = FALSE
+                        """);
+                Array idArr = con.createArrayOf("uuid", candidateIds.toArray(UUID[]::new));
+                ps.setArray(1, idArr);
+                return ps;
+            }, (rs, i) -> {
+                UUID cid = rs.getObject("id", UUID.class);
+                return new QueryDtos.AuthorizedChunk(
+                        cid,
+                        rs.getObject("document_id", UUID.class),
+                        rs.getInt("chunk_index"),
+                        rs.getString("content"),
+                        scoreByChunk.getOrDefault(cid, 0.0)
+                );
+            });
+        });
 
-            List<UUID> citedDocIds = verified.stream()
+        // 3. Generate grounded answer using ONLY RLS-verified chunks
+        String answer;
+        List<UUID> citedDocIds;
+        int tokensUsed;
+
+        if (authorized.isEmpty()) {
+            answer = NO_AUTHORIZED_INFO_ANSWER;
+            citedDocIds = List.of();
+            tokensUsed = 0;
+        } else {
+            QueryDtos.FastApiGenerateResponse gen = callGenerate(ctx, req.question(), authorized);
+            answer = (gen.answer() == null || gen.answer().isBlank())
+                    ? NO_AUTHORIZED_INFO_ANSWER
+                    : gen.answer();
+
+            Set<UUID> allowedDocIds = authorized.stream()
                     .map(QueryDtos.AuthorizedChunk::documentId)
+                    .collect(Collectors.toSet());
+
+            // Defense-in-depth citation filter in Java too
+            citedDocIds = gen.cited_doc_ids() == null ? List.of() : gen.cited_doc_ids().stream()
+                    .map(UUID::fromString)
+                    .filter(allowedDocIds::contains)
                     .distinct()
                     .toList();
+            tokensUsed = Math.max(0, gen.tokens_used());
+        }
 
+        UUID queryId = UUID.randomUUID();
+        long latencyMs = System.currentTimeMillis() - start;
+        String preview = answer.length() > ANSWER_PREVIEW_MAX_LEN
+                ? answer.substring(0, ANSWER_PREVIEW_MAX_LEN)
+                : answer;
+
+        // 4. Persist query history under RLS
+        rls.execute(ctx, jdbc -> {
             jdbc.update(con -> {
                 var ps = con.prepareStatement("""
                         INSERT INTO query_history
-                            (id, tenant_id, user_id, question, cited_doc_ids, latency_ms, status)
-                        VALUES (?, ?, ?, ?, ?, ?, 'COMPLETED')
+                            (id, tenant_id, user_id, question, answer_preview, cited_doc_ids, tokens_used, latency_ms, status)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED')
                         """);
                 ps.setObject(1, queryId);
                 ps.setObject(2, ctx.tenantId());
                 ps.setObject(3, ctx.userId());
                 ps.setString(4, req.question());
-                ps.setArray(5, con.createArrayOf("uuid", citedDocIds.toArray(UUID[]::new)));
-                ps.setInt(6, (int) (System.currentTimeMillis() - start));
+                ps.setString(5, preview);
+                ps.setArray(6, con.createArrayOf("uuid", citedDocIds.toArray(UUID[]::new)));
+                ps.setInt(7, tokensUsed);
+                ps.setInt(8, (int) latencyMs);
                 return ps;
             });
-
-            return verified;
+            return null;
         });
 
         int filteredOut = Math.max(0, candidates.size() - authorized.size());
         return new QueryDtos.QueryResponse(
                 queryId,
                 req.question(),
+                answer,
+                citedDocIds,
+                tokensUsed,
                 authorized,
                 filteredOut,
-                System.currentTimeMillis() - start
+                latencyMs
         );
+    }
+
+    public List<QueryDtos.QueryHistoryItem> getHistory(TenantContext ctx, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 100));
+        // RLS query_history_policy automatically enforces:
+        //   - regular users see only their own rows
+        //   - ADMIN sees all rows in their tenant
+        return rls.execute(ctx, jdbc -> jdbc.query(
+                """
+                SELECT id, user_id, asked_at, question, answer_preview,
+                       cited_doc_ids, tokens_used, latency_ms, status
+                FROM query_history
+                ORDER BY asked_at DESC
+                LIMIT ?
+                """,
+                (rs, i) -> {
+                    Array arr = rs.getArray("cited_doc_ids");
+                    List<UUID> docs = arr == null
+                            ? List.of()
+                            : Arrays.asList((UUID[]) arr.getArray());
+                    return new QueryDtos.QueryHistoryItem(
+                            rs.getObject("id", UUID.class),
+                            rs.getObject("user_id", UUID.class),
+                            rs.getObject("asked_at", OffsetDateTime.class),
+                            rs.getString("question"),
+                            rs.getString("answer_preview"),
+                            docs,
+                            rs.getInt("tokens_used"),
+                            rs.getInt("latency_ms"),
+                            rs.getString("status")
+                    );
+                },
+                safeLimit
+        ));
     }
 
     private QueryDtos.FastApiSearchResponse callSearch(TenantContext ctx, String question, int topK) {
@@ -121,6 +198,37 @@ public class QueryService {
             throw e;
         } catch (Exception e) {
             throw new IllegalStateException("Failed to call /internal/search", e);
+        }
+    }
+
+    private QueryDtos.FastApiGenerateResponse callGenerate(
+            TenantContext ctx,
+            String question,
+            List<QueryDtos.AuthorizedChunk> chunks
+    ) {
+        try {
+            List<Map<String, Object>> payloadChunks = chunks.stream()
+                    .map(c -> Map.<String, Object>of(
+                            "chunk_id", c.chunkId().toString(),
+                            "document_id", c.documentId().toString(),
+                            "chunk_index", c.chunkIndex(),
+                            "content", c.content()
+                    ))
+                    .toList();
+
+            String body = mapper.writeValueAsString(Map.of(
+                    "question", question,
+                    "chunks", payloadChunks
+            ));
+            ResponseEntity<String> resp = hmacSigner.postJson("/internal/generate", ctx, body);
+            if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Generation service failed");
+            }
+            return mapper.readValue(resp.getBody(), QueryDtos.FastApiGenerateResponse.class);
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to call /internal/generate", e);
         }
     }
 }
