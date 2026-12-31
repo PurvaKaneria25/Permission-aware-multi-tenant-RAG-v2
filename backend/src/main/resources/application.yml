@@ -25,3 +25,10 @@ app:
   internal:
     hmac-secret: ${INTERNAL_HMAC_SECRET}
     ai-service-url: http://127.0.0.1:8000
+  elasticsearch:
+    url: ${ELASTICSEARCH_URL:http://127.0.0.1:9200}
+    index: ${ELASTICSEARCH_INDEX:rag_v2_chunks}
+  outbox:
+    poll-interval-ms: 3000
+    batch-size: 20
+    max-attempts: 5
