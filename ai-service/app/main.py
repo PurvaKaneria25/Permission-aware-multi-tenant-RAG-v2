@@ -5,9 +5,12 @@ load_dotenv()
 
 from app.security.hmac_middleware import HmacAuthMiddleware  # noqa: E402
 from app.ingestion.router import router as ingestion_router  # noqa: E402
+from app.search.router import router as search_router  # noqa: E402
+
 app = FastAPI(title="RAG v2 AI Service")
 app.add_middleware(HmacAuthMiddleware)
 app.include_router(ingestion_router)
+app.include_router(search_router)
 
 
 @app.get("/health")

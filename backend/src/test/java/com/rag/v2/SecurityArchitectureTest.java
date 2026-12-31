@@ -54,9 +54,10 @@ class SecurityArchitectureTest {
             noFields()
                     .that().areDeclaredInClassesThat().resideOutsideOfPackage("com.rag.v2.rls..")
                     .and().areDeclaredInClassesThat().doNotHaveFullyQualifiedName("com.rag.v2.auth.AuthService")
+                    .and().areDeclaredInClassesThat().doNotHaveFullyQualifiedName("com.rag.v2.outbox.OutboxSyncWorker")
                     .should().haveRawType(JdbcTemplate.class)
                     .orShould().haveRawType(NamedParameterJdbcTemplate.class)
-                    .because("Database queries must run through RlsTransactionTemplate so PostgreSQL RLS session variables are always set. Only AuthService is exempted for pre-auth non-RLS tenant lookup.");
+                    .because("Database queries must run through RlsTransactionTemplate so PostgreSQL RLS session variables are always set. Only AuthService (pre-auth lookup) and OutboxSyncWorker (per-tenant RLS outbox polling) are exempted.");
 
     @ArchTest
     static final ArchRule outbound_http_clients_must_not_bypass_hmac_signer =
