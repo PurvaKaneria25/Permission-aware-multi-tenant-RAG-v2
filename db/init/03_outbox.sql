@@ -14,13 +14,18 @@ CREATE TABLE IF NOT EXISTS index_outbox (
     payload         JSONB        NOT NULL DEFAULT '{}'::jsonb,
     status          VARCHAR(16)  NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PROCESSING', 'DONE', 'FAILED')),
     attempts        INTEGER      NOT NULL DEFAULT 0,
+    next_retry_at   TIMESTAMPTZ,
     last_error      TEXT,
     created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     processed_at    TIMESTAMPTZ
 );
 
-CREATE INDEX IF NOT EXISTS idx_index_outbox_pending
-    ON index_outbox (status, id)
+ALTER TABLE index_outbox
+    ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ;
+
+DROP INDEX IF EXISTS idx_index_outbox_pending;
+CREATE INDEX idx_index_outbox_pending
+    ON index_outbox (status, next_retry_at, id)
     WHERE status = 'PENDING';
 
 CREATE INDEX IF NOT EXISTS idx_index_outbox_tenant

@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.ingestion.chunker import chunk_text, embed_text_deterministic
+from app.ingestion.chunker import chunk_text, embed_text
 
 router = APIRouter(prefix="/internal", tags=["ingestion"])
 
@@ -41,7 +41,7 @@ def ingest(body: IngestRequest, request: Request):
         ChunkPayload(
             chunk_index=idx,
             content=chunk,
-            embedding=embed_text_deterministic(chunk),
+            embedding=embed_text(chunk),
         )
         for idx, chunk in enumerate(raw_chunks)
     ]

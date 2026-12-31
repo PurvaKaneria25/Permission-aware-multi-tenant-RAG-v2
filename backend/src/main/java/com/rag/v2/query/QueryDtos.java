@@ -1,5 +1,6 @@
 package com.rag.v2.query;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -26,9 +27,24 @@ public final class QueryDtos {
     public record QueryResponse(
             UUID queryId,
             String question,
+            String answer,
+            List<UUID> citedDocIds,
+            int tokensUsed,
             List<AuthorizedChunk> hits,
             int filteredOutCount,
             long latencyMs
+    ) {}
+
+    public record QueryHistoryItem(
+            UUID id,
+            UUID userId,
+            OffsetDateTime askedAt,
+            String question,
+            String answerPreview,
+            List<UUID> citedDocIds,
+            int tokensUsed,
+            int latencyMs,
+            String status
     ) {}
 
     public record FastApiSearchHit(
@@ -43,5 +59,12 @@ public final class QueryDtos {
             String tenant_id,
             String query,
             List<FastApiSearchHit> hits
+    ) {}
+
+    public record FastApiGenerateResponse(
+            String tenant_id,
+            String answer,
+            List<String> cited_doc_ids,
+            int tokens_used
     ) {}
 }
