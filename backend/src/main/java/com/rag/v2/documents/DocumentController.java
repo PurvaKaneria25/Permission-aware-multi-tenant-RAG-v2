@@ -10,8 +10,11 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.http.MediaType;
 
 import com.rag.v2.security.TenantContext;
 
@@ -55,5 +58,18 @@ public class DocumentController {
             @PathVariable UUID id
     ) {
         return documentService.revokeDocument(ctx, id);
+    }
+
+    @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @ResponseStatus(HttpStatus.CREATED)
+    public DocumentDtos.DocumentResponse upload(
+            @AuthenticationPrincipal TenantContext ctx,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam("title") String title,
+            @RequestParam("dept") String dept,
+            @RequestParam(value = "classification", defaultValue = "1") int classification,
+            @RequestParam("allowedRoles") List<String> allowedRoles
+    ) {
+        return documentService.uploadDocument(ctx, file, title, dept, classification, allowedRoles);
     }
 }

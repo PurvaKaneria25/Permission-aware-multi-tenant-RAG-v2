@@ -32,7 +32,8 @@ public final class QueryDtos {
             int tokensUsed,
             List<AuthorizedChunk> hits,
             int filteredOutCount,
-            long latencyMs
+            long latencyMs,
+            boolean cacheHit
     ) {}
 
     public record QueryHistoryItem(
@@ -66,5 +67,14 @@ public final class QueryDtos {
             String answer,
             List<String> cited_doc_ids,
             int tokens_used
+    ) {}
+
+     public record FastApiCacheLookupResponse(
+            boolean hit,
+            String answer,
+            List<String> cited_doc_ids,
+            List<AuthorizedChunk> hits,
+            String match_type,
+            Double distance
     ) {}
 }

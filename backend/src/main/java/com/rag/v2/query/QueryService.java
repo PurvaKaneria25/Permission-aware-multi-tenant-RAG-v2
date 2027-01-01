@@ -40,6 +40,23 @@ public class QueryService {
 
     public QueryDtos.QueryResponse query(TenantContext ctx, QueryDtos.QueryRequest req) {
         long start = System.currentTimeMillis();
+
+        // 0. Check permission-aware semantic cache
+        QueryDtos.FastApiCacheLookupResponse cached = callCacheLookup(ctx, req.question());
+        if (cached != null && cached.hit()) {
+            UUID queryId = UUID.randomUUID();
+            long latencyMs = System.currentTimeMillis() - start;
+            List<UUID> cachedDocIds = cached.cited_doc_ids() == null ? List.of() :
+                    cached.cited_doc_ids().stream().map(UUID::fromString).toList();
+            List<QueryDtos.AuthorizedChunk> cachedHits = cached.hits() == null ? List.of() : cached.hits();
+            String cachedAnswer = cached.answer() == null ? NO_AUTHORIZED_INFO_ANSWER : cached.answer();
+
+            saveQueryHistory(ctx, queryId, req.question(), cachedAnswer, cachedDocIds, 0, latencyMs, "CACHE_HIT");
+            return new QueryDtos.QueryResponse(
+                    queryId, req.question(), cachedAnswer, cachedDocIds, 0, cachedHits, 0, latencyMs, true
+            );
+        }
+
         int topK = req.topK() == null ? 5 : req.topK();
 
         // 1. Call HMAC-protected FastAPI /internal/search
@@ -107,6 +124,8 @@ public class QueryService {
                     .distinct()
                     .toList();
             tokensUsed = Math.max(0, gen.tokens_used());
+
+            callCacheStore(ctx, req.question(), answer, citedDocIds, authorized);
         }
 
         UUID queryId = UUID.randomUUID();
@@ -145,7 +164,8 @@ public class QueryService {
                 tokensUsed,
                 authorized,
                 filteredOut,
-                latencyMs
+                latencyMs,
+                false
         );
     }
 
@@ -229,6 +249,66 @@ public class QueryService {
             throw e;
         } catch (Exception e) {
             throw new IllegalStateException("Failed to call /internal/generate", e);
+        }
+    }
+
+        private void saveQueryHistory(
+            TenantContext ctx, UUID queryId, String question, String answer,
+            List<UUID> citedDocIds, int tokensUsed, long latencyMs, String status
+    ) {
+        String preview = answer.length() > ANSWER_PREVIEW_MAX_LEN
+                ? answer.substring(0, ANSWER_PREVIEW_MAX_LEN)
+                : answer;
+        rls.execute(ctx, jdbc -> {
+            jdbc.update(con -> {
+                var ps = con.prepareStatement("""
+                        INSERT INTO query_history
+                            (id, tenant_id, user_id, question, answer_preview, cited_doc_ids, tokens_used, latency_ms, status)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """);
+                ps.setObject(1, queryId);
+                ps.setObject(2, ctx.tenantId());
+                ps.setObject(3, ctx.userId());
+                ps.setString(4, question);
+                ps.setString(5, preview);
+                ps.setArray(6, con.createArrayOf("uuid", citedDocIds.toArray(UUID[]::new)));
+                ps.setInt(7, tokensUsed);
+                ps.setInt(8, (int) latencyMs);
+                ps.setString(9, status);
+                return ps;
+            });
+            return null;
+        });
+    }
+
+    private QueryDtos.FastApiCacheLookupResponse callCacheLookup(TenantContext ctx, String question) {
+        try {
+            String body = mapper.writeValueAsString(Map.of("question", question));
+            ResponseEntity<String> resp = hmacSigner.postJson("/internal/cache/lookup", ctx, body);
+            if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
+                return null;
+            }
+            return mapper.readValue(resp.getBody(), QueryDtos.FastApiCacheLookupResponse.class);
+        } catch (Exception e) {
+            // Fail open to full RAG pipeline if cache is temporarily unavailable
+            return null;
+        }
+    }
+
+    private void callCacheStore(
+            TenantContext ctx, String question, String answer,
+            List<UUID> citedDocIds, List<QueryDtos.AuthorizedChunk> hits
+    ) {
+        try {
+            String body = mapper.writeValueAsString(Map.of(
+                    "question", question,
+                    "answer", answer,
+                    "cited_doc_ids", citedDocIds.stream().map(UUID::toString).toList(),
+                    "hits", hits
+            ));
+            hmacSigner.postJson("/internal/cache/store", ctx, body);
+        } catch (Exception ignored) {
+            // Cache write failures must never break a valid query response
         }
     }
 }

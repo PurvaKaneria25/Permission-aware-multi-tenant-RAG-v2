@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.sql.Array;
 import java.time.OffsetDateTime;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.Base64;
 
 @Service
 public class DocumentService {
@@ -49,6 +51,30 @@ public class DocumentService {
         DocumentDtos.IngestApiResponse ingested = callFastApiIngest(ctx, docId, req.content());
 
         // 2. Persist document, chunks, outbox events, and audit entry atomically under RLS
+        return persistDocument(
+                ctx,
+                docId,
+                req.title(),
+                req.filename(),
+                req.mimeType(),
+                req.dept(),
+                req.classification(),
+                req.allowedRoles(),
+                ingested
+        );
+    }
+
+    private DocumentDtos.DocumentResponse persistDocument(
+            TenantContext ctx,
+            UUID docId,
+            String title,
+            String filename,
+            String mimeType,
+            String dept,
+            int classification,
+            List<String> allowedRoles,
+            DocumentDtos.IngestApiResponse ingested
+    ) {
         return rls.execute(ctx, jdbc -> {
             jdbc.update(con -> {
                 var ps = con.prepareStatement("""
@@ -59,12 +85,12 @@ public class DocumentService {
                 ps.setObject(1, docId);
                 ps.setObject(2, ctx.tenantId());
                 ps.setObject(3, ctx.userId());
-                ps.setString(4, req.title());
-                ps.setString(5, req.filename());
-                ps.setString(6, req.mimeType());
-                ps.setString(7, req.dept());
-                ps.setInt(8, req.classification());
-                Array rolesArr = con.createArrayOf("text", req.allowedRoles().toArray(String[]::new));
+                ps.setString(4, title);
+                ps.setString(5, filename);
+                ps.setString(6, mimeType);
+                ps.setString(7, dept);
+                ps.setInt(8, classification);
+                Array rolesArr = con.createArrayOf("text", allowedRoles.toArray(String[]::new));
                 ps.setArray(9, rolesArr);
                 return ps;
             });
@@ -84,9 +110,9 @@ public class DocumentService {
                     ps.setInt(4, chunk.chunk_index());
                     ps.setString(5, chunk.content());
                     ps.setString(6, vecLiteral);
-                    ps.setString(7, req.dept());
-                    ps.setInt(8, req.classification());
-                    ps.setArray(9, con.createArrayOf("text", req.allowedRoles().toArray(String[]::new)));
+                    ps.setString(7, dept);
+                    ps.setInt(8, classification);
+                    ps.setArray(9, con.createArrayOf("text", allowedRoles.toArray(String[]::new)));
                     return ps;
                 });
 
@@ -96,8 +122,8 @@ public class DocumentService {
 
             String docPayload = toJson(Map.of(
                     "documentId", docId.toString(),
-                    "title", req.title(),
-                    "allowedRoles", req.allowedRoles(),
+                    "title", title,
+                    "allowedRoles", allowedRoles,
                     "chunkCount", ingested.chunks().size()
             ));
             enqueueOutbox(jdbc, ctx.tenantId(), "DOCUMENT", docId, "UPSERT", docPayload);
@@ -144,7 +170,7 @@ public class DocumentService {
 
     public DocumentDtos.DocumentResponse revokeDocument(TenantContext ctx, UUID docId) {
         requireWriter(ctx);
-        return rls.execute(ctx, jdbc -> {
+        DocumentDtos.DocumentResponse resp = rls.execute(ctx, jdbc -> {
             int updated = jdbc.update(
                     "UPDATE documents SET is_revoked = TRUE, updated_at = NOW() WHERE id = ? AND is_revoked = FALSE",
                     docId
@@ -163,6 +189,8 @@ public class DocumentService {
                     null, 0, List.of(), 0, true, 0, null, OffsetDateTime.now()
             );
         });
+        invalidateCacheQuietly(ctx, "document", docId.toString());
+        return resp;
     }
 
     private DocumentDtos.IngestApiResponse callFastApiIngest(TenantContext ctx, UUID docId, String content) {
@@ -248,5 +276,56 @@ public class DocumentService {
         } catch (Exception e) {
             throw new IllegalStateException("JSON serialization failed", e);
         }
+    }
+
+        private void invalidateCacheQuietly(TenantContext ctx, String scope, String documentId) {
+        try {
+            Map<String, Object> payload = documentId == null
+                    ? Map.of("scope", scope)
+                    : Map.of("scope", scope, "document_id", documentId);
+            hmacSigner.postJson("/internal/cache/invalidate", ctx, mapper.writeValueAsString(payload));
+        } catch (Exception ignored) {
+            // Log warning in production
+        }
+    }
+
+        public DocumentDtos.DocumentResponse uploadDocument(
+            TenantContext ctx,
+            MultipartFile file,
+            String title,
+            String dept,
+            int classification,
+            List<String> allowedRoles
+    ) {
+        requireWriter(ctx);
+        if (file == null || file.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Uploaded file must not be empty");
+        }
+
+        UUID docId = UUID.randomUUID();
+        String filename = file.getOriginalFilename() == null ? "document.txt" : file.getOriginalFilename();
+        String mimeType = file.getContentType() == null ? "application/octet-stream" : file.getContentType();
+
+        DocumentDtos.IngestApiResponse ingested;
+        try {
+            String base64 = Base64.getEncoder().encodeToString(file.getBytes());
+            String body = mapper.writeValueAsString(Map.of(
+                    "document_id", docId.toString(),
+                    "filename", filename,
+                    "mime_type", mimeType,
+                    "content_base64", base64
+            ));
+            ResponseEntity<String> resp = hmacSigner.postJson("/internal/ingest/file", ctx, body);
+            if (!resp.getStatusCode().is2xxSuccessful() || resp.getBody() == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "File ingestion service failed");
+            }
+            ingested = mapper.readValue(resp.getBody(), DocumentDtos.IngestApiResponse.class);
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to call /internal/ingest/file", e);
+        }
+
+        return persistDocument(ctx, docId, title, filename, mimeType, dept, classification, allowedRoles, ingested);
     }
 }

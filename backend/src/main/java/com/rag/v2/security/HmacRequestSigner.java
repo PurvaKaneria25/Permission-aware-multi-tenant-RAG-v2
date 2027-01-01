@@ -1,5 +1,15 @@
 package com.rag.v2.security;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.UUID;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -8,14 +18,6 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
-
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.time.Instant;
-import java.util.HexFormat;
-import java.util.UUID;
 
 @Component
 public class HmacRequestSigner {
@@ -58,6 +60,10 @@ public class HmacRequestSigner {
         headers.set("X-Timestamp", timestamp);
         headers.set("X-Nonce", nonce);
         headers.set("X-Signature", signature);
+        String requestId = MDC.get("requestId");
+        if (requestId != null && !requestId.isBlank()) {
+            headers.set("X-Request-Id", requestId);
+        }
 
         return restTemplate.exchange(
                 aiServiceUrl + path,
