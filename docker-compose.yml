@@ -42,6 +42,7 @@ services:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
     container_name: rag_v2_elasticsearch
     restart: unless-stopped
+    mem_limit: 2g
     environment:
       discovery.type: single-node
       xpack.security.enabled: "false"
@@ -60,8 +61,11 @@ services:
 
 volumes:
   pgdata:
+    name: 7_permission-aware-multi-tenant-rag-v2_pgdata
   redisdata:
+    name: 7_permission-aware-multi-tenant-rag-v2_redisdata
   esdata:
+    name: 7_permission-aware-multi-tenant-rag-v2_esdata
 
 networks:
   rag_internal:
