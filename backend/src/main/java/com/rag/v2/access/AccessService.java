@@ -3,6 +3,7 @@ package com.rag.v2.access;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rag.v2.audit.AuditLogService;
 import com.rag.v2.rls.RlsTransactionTemplate;
+import com.rag.v2.security.HmacRequestSigner;
 import com.rag.v2.security.TenantContext;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -18,11 +19,18 @@ public class AccessService {
     private final RlsTransactionTemplate rls;
     private final AuditLogService audit;
     private final ObjectMapper mapper;
+    private final HmacRequestSigner hmacSigner;
 
-    public AccessService(RlsTransactionTemplate rls, AuditLogService audit, ObjectMapper mapper) {
+    public AccessService(
+            RlsTransactionTemplate rls,
+            AuditLogService audit,
+            ObjectMapper mapper,
+            HmacRequestSigner hmacSigner
+    ) {
         this.rls = rls;
         this.audit = audit;
         this.mapper = mapper;
+        this.hmacSigner = hmacSigner;
     }
 
     public AccessDtos.AccessRequestResponse submitRequest(
@@ -140,6 +148,14 @@ public class AccessService {
             audit.append(jdbc, ctx, "GRANT_REVOKED", payload);
             return null;
         });
+        try {
+            hmacSigner.postJson(
+                    "/internal/cache/invalidate",
+                    ctx,
+                    toJson(Map.of("scope", "tenant"))
+            );
+        } catch (Exception ignored) {
+        }
     }
 
     private void requireAdmin(TenantContext ctx) {
